@@ -1,0 +1,8 @@
+[project]
+name = "aegis"
+version = "0.1.0"
+description = "Aegis - single-agent ReAct system with MCP tools, memory, guardrails, and eval harness"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
