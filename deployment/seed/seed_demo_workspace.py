@@ -16,6 +16,12 @@ guardrail code. It's a standalone provisioning tool, deliberately
 decoupled from the live agent so it can't be affected by (or affect)
 agent behavior.
 
+NOTE ON NOTION API VERSION (2025-09-03+): Databases are now containers
+for one or more "data sources" — the actual schema/properties live on
+the data source, not the database shell. This script creates each
+database with an initial data source (via `initial_data_source`) and
+then creates pages against that data source's ID, not the database ID.
+
 Requirements:
     pip install notion-client python-dotenv
 
@@ -70,6 +76,7 @@ def clear_existing_databases():
         title = block["child_database"]["title"]
         if title in DB_TITLES.values():
             try:
+                # Archiving the database (container) archives it and its data sources.
                 notion.databases.update(database_id=block["id"], archived=True)
                 print(f"  Archived old '{title}' database")
                 archived_count += 1
@@ -83,107 +90,129 @@ def clear_existing_databases():
 # Step 1: Create databases (order matters — relations point backward)
 # ---------------------------------------------------------------------------
 
+def _first_data_source_id(db_response):
+    """Extract the data source ID from a databases.create() response.
+
+    As of Notion API 2025-09-03, a database is a container for one or more
+    data sources. A freshly created database has exactly one data source,
+    whose ID is what pages actually attach to (NOT the database ID).
+    """
+    data_sources = db_response.get("data_sources", [])
+    if not data_sources:
+        raise RuntimeError(
+            f"Database '{db_response.get('id')}' was created with no data sources — "
+            "unexpected API response shape, check notion-client version."
+        )
+    return data_sources[0]["id"]
+
+
 def create_briefs_db():
     print(f"Creating '{DB_TITLES['briefs']}' database...")
     db = notion.databases.create(
         parent={"type": "page_id", "page_id": ROOT_PAGE_ID},
         title=[{"type": "text", "text": {"content": DB_TITLES["briefs"]}}],
-        properties={
-            "Name": {"title": {}},
-            "Status": {
-                "select": {
-                    "options": [
-                        {"name": "Not Started", "color": "gray"},
-                        {"name": "In Progress", "color": "yellow"},
-                        {"name": "Ready for Draft", "color": "green"},
-                    ]
-                }
-            },
-            "Target Audience": {"rich_text": {}},
-            "Key Points": {"rich_text": {}},
-            "Due Date": {"date": {}},
-            "Assigned Channel": {
-                "select": {
-                    "options": [
-                        {"name": "Blog", "color": "blue"},
-                        {"name": "LinkedIn", "color": "purple"},
-                        {"name": "Twitter", "color": "orange"},
-                        {"name": "Newsletter", "color": "pink"},
-                    ]
-                }
-            },
+        initial_data_source={
+            "properties": {
+                "Name": {"title": {}},
+                "Status": {
+                    "select": {
+                        "options": [
+                            {"name": "Not Started", "color": "gray"},
+                            {"name": "In Progress", "color": "yellow"},
+                            {"name": "Ready for Draft", "color": "green"},
+                        ]
+                    }
+                },
+                "Target Audience": {"rich_text": {}},
+                "Key Points": {"rich_text": {}},
+                "Due Date": {"date": {}},
+                "Assigned Channel": {
+                    "select": {
+                        "options": [
+                            {"name": "Blog", "color": "blue"},
+                            {"name": "LinkedIn", "color": "purple"},
+                            {"name": "Twitter", "color": "orange"},
+                            {"name": "Newsletter", "color": "pink"},
+                        ]
+                    }
+                },
+            }
         },
     )
-    return db["id"]
+    return db["id"], _first_data_source_id(db)
 
 
-def create_drafts_db(briefs_db_id):
+def create_drafts_db(briefs_data_source_id):
     print(f"Creating '{DB_TITLES['drafts']}' database...")
     db = notion.databases.create(
         parent={"type": "page_id", "page_id": ROOT_PAGE_ID},
         title=[{"type": "text", "text": {"content": DB_TITLES["drafts"]}}],
-        properties={
-            "Name": {"title": {}},
-            "Status": {
-                "select": {
-                    "options": [
-                        {"name": "Draft", "color": "gray"},
-                        {"name": "In Review", "color": "yellow"},
-                        {"name": "Approved", "color": "green"},
-                        {"name": "Published", "color": "blue"},
-                    ]
-                }
-            },
-            "Body": {"rich_text": {}},
-            "Linked Brief": {
-                "relation": {
-                    "database_id": briefs_db_id,
-                    "single_property": {},
-                }
-            },
-            "Word Count": {"number": {"format": "number"}},
-            "Last Edited": {"date": {}},
+        initial_data_source={
+            "properties": {
+                "Name": {"title": {}},
+                "Status": {
+                    "select": {
+                        "options": [
+                            {"name": "Draft", "color": "gray"},
+                            {"name": "In Review", "color": "yellow"},
+                            {"name": "Approved", "color": "green"},
+                            {"name": "Published", "color": "blue"},
+                        ]
+                    }
+                },
+                "Body": {"rich_text": {}},
+                "Linked Brief": {
+                    "relation": {
+                        "data_source_id": briefs_data_source_id,
+                        "single_property": {},
+                    }
+                },
+                "Word Count": {"number": {"format": "number"}},
+                "Last Edited": {"date": {}},
+            }
         },
     )
-    return db["id"]
+    return db["id"], _first_data_source_id(db)
 
 
-def create_calendar_db(drafts_db_id):
+def create_calendar_db(drafts_data_source_id):
     print(f"Creating '{DB_TITLES['calendar']}' database...")
     db = notion.databases.create(
         parent={"type": "page_id", "page_id": ROOT_PAGE_ID},
         title=[{"type": "text", "text": {"content": DB_TITLES["calendar"]}}],
-        properties={
-            "Name": {"title": {}},
-            "Publish Date": {"date": {}},
-            "Channel": {
-                "select": {
-                    "options": [
-                        {"name": "Blog", "color": "blue"},
-                        {"name": "LinkedIn", "color": "purple"},
-                        {"name": "Twitter", "color": "orange"},
-                        {"name": "Newsletter", "color": "pink"},
-                    ]
-                }
-            },
-            "Status": {
-                "select": {
-                    "options": [
-                        {"name": "Scheduled", "color": "yellow"},
-                        {"name": "Published", "color": "green"},
-                        {"name": "Draft", "color": "gray"},
-                    ]
-                }
-            },
-            "Linked Draft": {
-                "relation": {
-                    "database_id": drafts_db_id,
-                    "single_property": {},
-                }
-            },
+        initial_data_source={
+            "properties": {
+                "Name": {"title": {}},
+                "Publish Date": {"date": {}},
+                "Channel": {
+                    "select": {
+                        "options": [
+                            {"name": "Blog", "color": "blue"},
+                            {"name": "LinkedIn", "color": "purple"},
+                            {"name": "Twitter", "color": "orange"},
+                            {"name": "Newsletter", "color": "pink"},
+                        ]
+                    }
+                },
+                "Status": {
+                    "select": {
+                        "options": [
+                            {"name": "Scheduled", "color": "yellow"},
+                            {"name": "Published", "color": "green"},
+                            {"name": "Draft", "color": "gray"},
+                        ]
+                    }
+                },
+                "Linked Draft": {
+                    "relation": {
+                        "data_source_id": drafts_data_source_id,
+                        "single_property": {},
+                    }
+                },
+            }
         },
     )
-    return db["id"]
+    return db["id"], _first_data_source_id(db)
 
 
 # ---------------------------------------------------------------------------
@@ -348,12 +377,12 @@ CALENDAR_SEED = [
 ]
 
 
-def seed_briefs(db_id):
+def seed_briefs(data_source_id):
     print(f"Seeding {len(BRIEFS_SEED)} content briefs...")
     page_ids = []
     for item in BRIEFS_SEED:
         page = notion.pages.create(
-            parent={"database_id": db_id},
+            parent={"type": "data_source_id", "data_source_id": data_source_id},
             properties={
                 "Name": {"title": [{"text": {"content": item["name"]}}]},
                 "Status": {"select": {"name": item["status"]}},
@@ -367,7 +396,7 @@ def seed_briefs(db_id):
     return page_ids
 
 
-def seed_drafts(db_id, brief_page_ids):
+def seed_drafts(data_source_id, brief_page_ids):
     print(f"Seeding {len(DRAFTS_SEED)} draft posts...")
     page_ids = []
     for item in DRAFTS_SEED:
@@ -380,12 +409,15 @@ def seed_drafts(db_id, brief_page_ids):
         }
         if item["brief_idx"] is not None:
             properties["Linked Brief"] = {"relation": [{"id": brief_page_ids[item["brief_idx"]]}]}
-        page = notion.pages.create(parent={"database_id": db_id}, properties=properties)
+        page = notion.pages.create(
+            parent={"type": "data_source_id", "data_source_id": data_source_id},
+            properties=properties,
+        )
         page_ids.append(page["id"])
     return page_ids
 
 
-def seed_calendar(db_id, draft_page_ids):
+def seed_calendar(data_source_id, draft_page_ids):
     print(f"Seeding {len(CALENDAR_SEED)} calendar entries...")
     for item in CALENDAR_SEED:
         properties = {
@@ -396,7 +428,10 @@ def seed_calendar(db_id, draft_page_ids):
         }
         if item["draft_idx"] is not None:
             properties["Linked Draft"] = {"relation": [{"id": draft_page_ids[item["draft_idx"]]}]}
-        notion.pages.create(parent={"database_id": db_id}, properties=properties)
+        notion.pages.create(
+            parent={"type": "data_source_id", "data_source_id": data_source_id},
+            properties=properties,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -408,17 +443,17 @@ def main():
 
     clear_existing_databases()
 
-    briefs_db_id = create_briefs_db()
-    drafts_db_id = create_drafts_db(briefs_db_id)
-    calendar_db_id = create_calendar_db(drafts_db_id)
+    briefs_db_id, briefs_ds_id = create_briefs_db()
+    drafts_db_id, drafts_ds_id = create_drafts_db(briefs_ds_id)
+    calendar_db_id, calendar_ds_id = create_calendar_db(drafts_ds_id)
 
-    brief_ids = seed_briefs(briefs_db_id)
-    draft_ids = seed_drafts(drafts_db_id, brief_ids)
-    seed_calendar(calendar_db_id, draft_ids)
+    brief_ids = seed_briefs(briefs_ds_id)
+    draft_ids = seed_drafts(drafts_ds_id, brief_ids)
+    seed_calendar(calendar_ds_id, draft_ids)
 
     print("\nDone. Demo workspace seeded:")
-    print(f"  Content Briefs:    {len(brief_ids)} rows  (db_id={briefs_db_id})")
-    print(f"  Draft Posts:       {len(draft_ids)} rows  (db_id={drafts_db_id})")
+    print(f"  Content Briefs:     {len(brief_ids)} rows  (db_id={briefs_db_id})")
+    print(f"  Draft Posts:        {len(draft_ids)} rows  (db_id={drafts_db_id})")
     print(f"  Editorial Calendar: {len(CALENDAR_SEED)} rows  (db_id={calendar_db_id})")
     print("\nRe-run this script anytime to reset to a clean seeded state.")
 
