@@ -75,11 +75,14 @@ import uuid
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import BaseModel
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
 from agent.graph import build_graph, new_initial_state
 from agent.mcp_client import MCPToolClient
@@ -109,6 +112,15 @@ INTERRUPT_FALLBACK_MESSAGE = (
     "are disabled here — I can look things up and summarize, but I won't "
     "make changes to Notion from this environment."
 )
+
+# Rate limiting — this is a public demo endpoint with no auth, and every
+# /chat call triggers real Groq/Pinecone/MCP calls, so an unthrottled
+# endpoint is a direct cost/abuse exposure, not just a theoretical one.
+# Keyed by client IP (not session_id) since slowapi's key_func runs
+# before the request body is parsed. Overridable via env for local dev
+# vs. deployment without touching code.
+CHAT_RATE_LIMIT = os.environ.get("AEGIS_CHAT_RATE_LIMIT", "5/minute")
+limiter = Limiter(key_func=get_remote_address)
 
 
 class ChatRequest(BaseModel):
@@ -170,6 +182,9 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Aegis", version="0.1.0", lifespan=lifespan)
 
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
 # NOTE: set FRONTEND_ORIGIN explicitly in the deployment config once the
 # static frontend's real URL is known (D4). Left permissive by default
 # only so local frontend development isn't blocked before that URL
@@ -195,7 +210,8 @@ def get_session_history(session_id: str) -> list[dict]:
 
 
 @app.post("/chat")
-async def chat(req: ChatRequest) -> StreamingResponse:
+@limiter.limit(CHAT_RATE_LIMIT)
+async def chat(request: Request, req: ChatRequest) -> StreamingResponse:
     if not req.message.strip():
         raise HTTPException(status_code=400, detail="message must not be empty")
 
